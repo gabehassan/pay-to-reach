@@ -339,6 +339,7 @@ app.get("/api/state", guard, async (_req, res) => {
       token: e.token,
       from: e.from,
       subject: e.subject,
+      text: e.text,
       status: e.status,
       deadline: e.deadline,
     })),

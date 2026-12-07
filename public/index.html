@@ -106,6 +106,7 @@ function renderAgent(s) {
       <div class="item">
         <div class="row"><span class="meta">${esc(e.from)}</span><span class="tag ${e.status}">${tag(e)}</span></div>
         <div>${esc(e.subject)}</div>
+        <div class="body">${esc(e.text)}</div>
       </div>`).join("") || `<div class="empty">nothing yet</div>`}`;
 }
 
