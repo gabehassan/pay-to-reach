@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>pay to reach</title>
+<style>
+  :root { --ink:#111; --mute:#8a8a8a; --rule:#e6e6e6; --blue:#1f3cff; --green:#0a8f3c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 Helvetica, Arial, sans-serif; color: var(--ink); background: #fff; }
+  header { display: flex; justify-content: space-between; align-items: baseline; padding: 26px 32px 20px; border-bottom: 1px solid var(--rule); }
+  h1 { font-size: 14px; margin: 0; }
+  .sub, .mute { color: var(--mute); }
+  .totals span { margin-left: 22px; }
+  .totals b { font-variant-numeric: tabular-nums; }
+  main { display: grid; grid-template-columns: 1fr 1fr 1fr; min-height: calc(100vh - 70px); }
+  section { padding: 24px 32px 60px; min-width: 0; }
+  section + section { border-left: 1px solid var(--rule); }
+  h2 { font-size: 12px; font-weight: 400; color: var(--mute); margin: 0 0 4px; }
+  h3 { font-size: 12px; font-weight: 400; color: var(--mute); margin: 28px 0 8px; }
+  .addr { font-weight: 700; margin-bottom: 16px; word-break: break-all; }
+  .item { border-top: 1px solid var(--rule); padding: 12px 0 14px; }
+  .meta { font-size: 12px; color: var(--mute); }
+  .row { display: flex; justify-content: space-between; gap: 12px; }
+  .body { white-space: pre-wrap; margin-top: 6px; color: #333; overflow-wrap: anywhere; }
+  .tag { font-size: 12px; white-space: nowrap; color: var(--mute); }
+  .tag.delivered { color: var(--blue); } .tag.replied, .tag.expired { color: var(--green); }
+  textarea, input { width: 100%; font: inherit; border: 1px solid var(--rule); border-radius: 3px; padding: 8px 10px; margin-top: 8px; resize: vertical; }
+  textarea:focus, input:focus { outline: none; border-color: var(--ink); }
+  button { font: inherit; border: 0; border-radius: 3px; padding: 7px 12px; margin-top: 8px; cursor: pointer; background: var(--ink); color: #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  a.pay { display: inline-block; margin-top: 8px; padding: 8px 14px; background: var(--blue); color: #fff; text-decoration: none; border-radius: 3px; }
+  .empty { color: var(--mute); border-top: 1px solid var(--rule); padding: 12px 0; }
+  #err { color: #e5372b; padding: 0 32px; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>pay to reach</h1><div class="sub" id="meta">connecting…</div></div>
+  <div class="totals" id="totals"></div>
+</header>
+<div id="err"></div>
+<main>
+  <section id="stranger"></section>
+  <section id="agent"></section>
+  <section id="recipient"></section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const money = (c) => "$" + (c / 100).toFixed(2);
+const time = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).toLowerCase();
+const drafts = {};
+let state = null, last = "", skew = 0;
+
+function clock(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}:${String(sec).padStart(2, "0")}`;
+}
+
+function linkify(text) {
+  return esc(text).replace(/^(.+?): (https?:\/\/\S+\/pay\/\S+)$/gm, (_, label, url) => `<a class="pay" target="_blank" href="${url}">${label}</a>`);
+}
+
+function mail(m, replyable) {
+  return `
+    <div class="item">
+      <div class="meta">${m.sent ? "sent" : "from " + esc(m.from)} · ${time(m.at)}</div>
+      <div>${esc(m.subject)}</div>
+      <div class="body">${linkify(m.text)}</div>
+      ${replyable && !m.sent ? `
+        <textarea id="r-${esc(m.id)}" rows="2" placeholder="reply…">${esc(drafts["r-" + m.id] ?? "")}</textarea>
+        <button data-act="reply" data-id="${esc(m.id)}">reply</button>` : ""}
+    </div>`;
+}
+
+function renderStranger(s) {
+  if (!s.stranger) return `<h2>sender</h2><p class="mute">email ${esc(s.agent)} from any address.</p>`;
+  return `
+    <h2>1 · a stranger</h2>
+    <div class="addr">${esc(s.stranger)}</div>
+    <input id="s-subj" placeholder="subject" value="${esc(drafts["s-subj"] ?? "")}">
+    <textarea id="s-text" rows="3" placeholder="write to ${esc(s.owner)}…">${esc(drafts["s-text"] ?? "")}</textarea>
+    <button data-act="send">email ${esc(s.agent)}</button>
+    <h3>their inbox</h3>
+    ${s.strangerMessages.map((m) => mail(m, false)).join("") || `<div class="empty">nothing yet</div>`}`;
+}
+
+function renderAgent(s) {
+  const tag = (e) => ({
+    held: `waiting for ${s.price}`,
+    delivered: `delivered · refund in <span data-deadline="${e.deadline}"></span>`,
+    refunding: "refunding…",
+    replied: "replied · refunded",
+    expired: "no reply · refunded",
+  })[e.status] ?? e.status;
+  return `
+    <h2>2 · the agent</h2>
+    <div class="addr">${esc(s.agent)}</div>
+    <div class="mute">asks for a ${esc(s.price)} deposit, forwards the email once it's paid, and refunds it when ${esc(s.owner)} replies or after ${esc(s.window)}.</div>
+    <h3>messages</h3>
+    ${s.entries.map((e) => `
+      <div class="item">
+        <div class="row"><span class="meta">${esc(e.from)}</span><span class="tag ${e.status}">${tag(e)}</span></div>
+        <div>${esc(e.subject)}</div>
+      </div>`).join("") || `<div class="empty">nothing yet</div>`}`;
+}
+
+function renderRecipient(s) {
+  if (!s.recipientInbox) return `<h2>3 · ${esc(s.owner)}</h2><div class="addr">${esc(s.recipient)}</div><p class="mute">paid emails are forwarded here.</p>`;
+  return `
+    <h2>3 · ${esc(s.owner)}'s inbox</h2>
+    <div class="addr">${esc(s.recipientInbox)}</div>
+    ${s.recipientMessages.map((m) => mail(m, true)).join("") || `<div class="empty">nothing yet. only paid emails get here.</div>`}`;
+}
+
+function render() {
+  const s = state;
+  $("#meta").textContent = `email the agent, put down ${s.price}, reach ${s.owner}. the deposit always comes back.`;
+  $("#totals").innerHTML = `<span>in escrow <b>${money(s.totals.escrow)}</b></span><span>refunded <b>${money(s.totals.refunded)}</b></span>`;
+  const a = document.activeElement, focus = a?.id, sel = [a?.selectionStart, a?.selectionEnd];
+  $("#stranger").innerHTML = renderStranger(s);
+  $("#agent").innerHTML = renderAgent(s);
+  $("#recipient").innerHTML = renderRecipient(s);
+  const el = focus && document.getElementById(focus);
+  if (el) { el.focus(); try { el.setSelectionRange(sel[0], sel[1]); } catch {} }
+  tick();
+}
+
+function tick() {
+  const now = Date.now() + skew;
+  document.querySelectorAll("[data-deadline]").forEach((el) => { el.textContent = clock(+el.dataset.deadline - now); });
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state");
+    if (!r.ok) throw new Error(await r.text());
+    const json = await r.text();
+    state = JSON.parse(json);
+    skew = state.now - Date.now();
+    const key = json.replace(/"now":\d+/, "");
+    if (key !== last) { last = key; render(); }
+    $("#err").textContent = "";
+  } catch (e) { $("#err").textContent = e.message; }
+  setTimeout(poll, 1500);
+}
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+}
+
+document.addEventListener("input", (ev) => { if (ev.target.id) drafts[ev.target.id] = ev.target.value; });
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button[data-act]");
+  if (!b) return;
+  b.disabled = true;
+  try {
+    if (b.dataset.act === "send") {
+      await post("/api/send", { subject: drafts["s-subj"], text: drafts["s-text"] });
+      delete drafts["s-subj"]; delete drafts["s-text"];
+    } else {
+      const key = "r-" + b.dataset.id, text = drafts[key]?.trim();
+      if (!text) throw new Error("write a reply first");
+      await post("/api/reply", { messageId: b.dataset.id, text });
+      delete drafts[key];
+    }
+    last = "";
+  } catch (e) { $("#err").textContent = e.message; }
+  b.disabled = false;
+});
+
+setInterval(tick, 500);
+poll();
+</script>
+</body>
+</html>
